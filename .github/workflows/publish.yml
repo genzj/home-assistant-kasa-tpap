@@ -1,0 +1,88 @@
+name: Build and Publish Docker Image
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*"
+  workflow_dispatch:
+    inputs:
+      ha_tag:
+        description: "Home Assistant tag to patch (leave empty to use Dockerfile default)"
+        required: false
+        type: string
+      platforms:
+        description: "Target platforms to build"
+        required: false
+        default: "linux/amd64,linux/arm64"
+        type: string
+      tag_latest:
+        description: "Also tag the published image as latest"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Resolve Home Assistant tag
+        id: vars
+        env:
+          INPUT_HA_TAG: ${{ inputs.ha_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_HA_TAG}" ]; then
+            ha_tag="${INPUT_HA_TAG}"
+          elif [ "${REF_TYPE}" = "tag" ]; then
+            ha_tag="${REF_NAME#v}"
+          else
+            ha_tag="$(awk -F= '/^ARG HA_TAG=/{print $2; exit}' Dockerfile)"
+          fi
+          echo "ha_tag=${ha_tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=${{ steps.vars.outputs.ha_tag }}
+            type=raw,value=latest,enable=${{ github.event_name != 'workflow_dispatch' || inputs.tag_latest }}
+            type=sha
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          platforms: ${{ inputs.platforms || 'linux/amd64,linux/arm64' }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            HA_TAG=${{ steps.vars.outputs.ha_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
